@@ -4,8 +4,8 @@
 // security rules (schema.sql) are what protect your data.
 // NEVER paste the "service_role" key anywhere in this folder.
 window.WAJUNIOR_CONFIG = {
-  SUPABASE_URL: "https://YOUR-PROJECT.supabase.co",
-  SUPABASE_ANON_KEY: "YOUR-ANON-PUBLIC-KEY",
+  SUPABASE_URL: "https://lppappmvuceoajutemkk.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_gnk4vU86gxBoUgcV6WJmDw_YvmVdiPR",
 
   STORE_NAME: "Wa Junior Store",
   STORE_PHONE: "0745090680",
