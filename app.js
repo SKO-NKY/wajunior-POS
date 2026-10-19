@@ -32,7 +32,7 @@
     products: [], cart: {},
     view: 'sell', category: 'All', search: '', pay: 'cash',
     invSearch: '', salesRange: 'today',
-    busy: false, loginMsg: ''
+    busy: false, loginMsg: '', customer: ''
   };
 
   function byId(id) {
@@ -56,6 +56,7 @@
     var m = (err && err.message) ? err.message : String(err || 'Something went wrong');
     if (/sales_mpesa_ref_key|duplicate key.*mpesa/i.test(m)) return 'That M-Pesa code has already been recorded on another sale.';
     if (/products_name_key|duplicate key.*name/i.test(m)) return 'A product with that name already exists.';
+    if (/Cash received \(KSH/i.test(m)) return m;
     if (/failed to fetch|networkerror|load failed/i.test(m)) return 'No internet connection. Check your data or wifi and try again.';
     return m;
   }
@@ -189,6 +190,7 @@
       '<div id="chips" class="chips"></div><div id="grid" class="grid"></div>' +
       '<div class="cart"><h2>Cart</h2><div id="cartRows"></div>' +
       '<div class="total"><span>Total</span><span>KSH <span id="cartTotal">0.00</span></span></div>' +
+      '<input id="custName" class="custname" placeholder="Customer name (optional)" maxlength="60" autocomplete="off" value="' + esc(state.customer) + '">' +
       '<div class="paybox">' +
       '<label class="radio"><input type="radio" name="pay" value="cash"' + (state.pay === 'cash' ? ' checked' : '') + '> Cash</label>' +
       '<label class="radio"><input type="radio" name="pay" value="mpesa"' + (state.pay === 'mpesa' ? ' checked' : '') + '> M-Pesa</label></div>' +
@@ -292,10 +294,23 @@
       ref = ($('#mpesaRef').value || '').trim().toUpperCase();
       if (!/^[A-Z0-9]{8,12}$/.test(ref)) { toast('Enter the M-Pesa confirmation code from the SMS (letters and numbers only).', 'err'); return; }
     }
+    var tendered = null;
+    if (state.pay === 'cash') {
+      var got = parseFloat(($('#cashIn') || {}).value);
+      if (isFinite(got) && got > 0) {
+        if (got < cartTotal()) { toast('Cash received is less than the total. Check the amount.', 'err'); return; }
+        tendered = round2(got);
+      }
+    }
+    var customer = (($('#custName') || {}).value || '').trim();
     var items = ids.map(function (id) { return { id: Number(id), qty: state.cart[id] }; });
     state.busy = true;
     var btn = $('#checkoutBtn'); btn.disabled = true; btn.textContent = 'Processing…';
-    var res = await state.sb.rpc('complete_sale', { p_items: items, p_method: state.pay, p_mpesa_ref: ref });
+    var res = await state.sb.rpc('complete_sale', { p_items: items, p_method: state.pay, p_mpesa_ref: ref, p_customer: customer || null, p_tendered: tendered });
+    if (res.error && /could not find the function|PGRST202/i.test(res.error.message + ' ' + (res.error.code || ''))) {
+      // database not upgraded yet: fall back to the original 3-argument sale
+      res = await state.sb.rpc('complete_sale', { p_items: items, p_method: state.pay, p_mpesa_ref: ref });
+    }
     state.busy = false;
     if (res.error) {
       toast(friendly(res.error), 'err');
@@ -303,9 +318,10 @@
       btn = $('#checkoutBtn'); if (btn) { btn.textContent = 'Checkout'; btn.disabled = !Object.keys(state.cart).length; }
       return;
     }
-    state.cart = {};
+    state.cart = {}; state.customer = '';
     var cashIn = $('#cashIn'); if (cashIn) cashIn.value = '';
     var mref = $('#mpesaRef'); if (mref) mref.value = '';
+    var cn = $('#custName'); if (cn) cn.value = '';
     await loadProducts();
     if (state.view === 'sell' && $('#grid')) { renderChips(); renderGrid(); renderCart(); }
     btn = $('#checkoutBtn'); if (btn) btn.textContent = 'Checkout';
@@ -323,25 +339,73 @@
     document.body.classList.remove('modal-open');
   }
 
+  var NOTES = cfg.RECEIPT_NOTES || ['Thank you for shopping with us', 'Goods once sold are not returnable'];
+
+  function receiptModel(s) {
+    var items = (s.sale_items || []).slice().sort(function (a, b) { return a.id - b.id; });
+    var total = Number(s.total);
+    var tend = s.amount_tendered == null ? null : Number(s.amount_tendered);
+    var change = tend != null && tend > total ? round2(tend - total) : 0;
+    var method = s.payment_method === 'mpesa' ? 'M-Pesa' : 'Cash';
+    return { s: s, items: items, total: total, tend: tend, change: change, method: method };
+  }
+
+  function receiptText(m) {
+    var s = m.s, L = [];
+    L.push(STORE); if (PHONE) L.push('Tel: ' + PHONE);
+    L.push('Receipt #' + s.id + '  ' + new Date(s.created_at).toLocaleString('en-KE'));
+    if (s.cashier_name) L.push('Served by: ' + s.cashier_name);
+    if (s.customer_name) L.push('Customer: ' + s.customer_name);
+    L.push('------------------------');
+    m.items.forEach(function (it) {
+      L.push(it.name + '\n  ' + qtyFmt(it.qty) + unitLabel(it.unit) + ' x ' + money(it.price) + ' = ' + money(round2(it.price * it.qty)));
+    });
+    L.push('------------------------');
+    L.push('TOTAL: KSH ' + money(m.total));
+    L.push('Paid by ' + m.method + (s.mpesa_ref ? ' (' + s.mpesa_ref + ')' : ''));
+    if (m.tend != null) { L.push('Cash received: KSH ' + money(m.tend)); L.push('Change: KSH ' + money(m.change)); }
+    L.push('Balance: KSH 0.00');
+    L.push(''); NOTES.forEach(function (n) { L.push(n); });
+    return L.join('\n');
+  }
+
   async function showReceipt(id) {
     var res = await state.sb.from('sales').select('*, sale_items(*)').eq('id', id).maybeSingle();
     if (res.error || !res.data) { toast(res.error ? friendly(res.error) : 'Receipt not found', 'err'); return; }
-    var s = res.data;
-    var items = (s.sale_items || []).slice().sort(function (a, b) { return a.id - b.id; });
-    var paid = s.payment_method === 'mpesa' ? 'M-Pesa' + (s.mpesa_ref ? ' (' + esc(s.mpesa_ref) + ')' : '') : 'Cash';
+    var m = receiptModel(res.data), s = m.s;
+    state.lastReceipt = receiptText(m);
+    var d = new Date(s.created_at);
+    function meta(k, v) { return '<div><span>' + k + '</span><b>' + esc(v) + '</b></div>'; }
+    function srow(k, v, cls) { return '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + k + '</td><td class="r">' + v + '</td></tr>'; }
     openModal(
-      '<div id="receipt" class="receipt"><h2>' + esc(STORE) + '</h2>' +
-      (PHONE ? '<div class="sub">📞 ' + esc(PHONE) + '</div>' : '') +
-      '<div class="sub">Receipt #' + esc(s.id) + ' · ' + esc(new Date(s.created_at).toLocaleString('en-KE')) + '</div>' +
-      (s.cashier_name ? '<div class="sub">Served by ' + esc(s.cashier_name) + '</div>' : '') + '<hr>' +
-      '<table class="rtable">' + items.map(function (it) {
-        return '<tr><td colspan="2">' + esc(it.name) + '</td></tr><tr><td>' + qtyFmt(it.qty) + ' ' + unitLabel(it.unit) +
-          ' × ' + money(it.price) + '</td><td class="r">' + money(round2(it.price * it.qty)) + '</td></tr>';
-      }).join('') + '</table><hr>' +
-      '<table class="rtable total"><tr><td>TOTAL</td><td class="r">KSH ' + money(s.total) + '</td></tr></table>' +
-      '<div class="sub">Paid by ' + paid + '</div><hr><div class="sub">Thank you for shopping with us!</div></div>' +
+      '<div id="receipt" class="receipt">' +
+      '<div class="rhead"><h2>' + esc(STORE) + '</h2>' + (PHONE ? '<div class="tel">Tel: ' + esc(PHONE) + '</div>' : '') + '</div>' +
+      '<div class="rmeta">' + meta('Receipt #', String(s.id)) +
+        meta('Date', d.toLocaleDateString('en-KE') + ' ' + d.toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' })) +
+        meta('Served by', s.cashier_name || '-') + '</div>' +
+      '<div class="rbill"><div><span>Bill to</span><b>' + esc(s.customer_name || 'Walk-in customer') + '</b></div>' +
+        '<div><span>Status</span><b class="paid">PAID</b></div></div>' +
+      '<table class="rgrid"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>' +
+      m.items.map(function (it) {
+        return '<tr><td>' + esc(it.name) + '</td><td class="r">' + qtyFmt(it.qty) + ' ' + unitLabel(it.unit) + '</td><td class="r">' + money(it.price) +
+          '</td><td class="r">' + money(round2(it.price * it.qty)) + '</td></tr>';
+      }).join('') + '</tbody></table>' +
+      '<table class="rsum">' + srow('Sub total', money(m.total)) + srow('Total', 'KSH ' + money(m.total), 'grand') +
+        srow('Paid by', esc(m.method) + (s.mpesa_ref ? ' (' + esc(s.mpesa_ref) + ')' : '')) +
+        (m.tend != null ? srow('Cash received', money(m.tend)) + srow('Change', money(m.change)) : '') +
+        srow('Balance', 'KSH 0.00') + '</table>' +
+      '<div class="rfoot">' + NOTES.map(function (n) { return '<p>' + esc(n) + '</p>'; }).join('') + '</div></div>' +
       '<div class="modalbtns noprint"><button class="btn" data-action="print">Print</button>' +
+      '<button class="btn" data-action="share">Share</button>' +
       '<button class="btn ghost" data-action="closeModal">Close</button></div>');
+  }
+
+  async function shareReceipt() {
+    var text = state.lastReceipt || '';
+    try {
+      if (navigator.share) { await navigator.share({ title: STORE + ' receipt', text: text }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
   }
 
   // ---------- SALES ----------
@@ -385,7 +449,7 @@
       return '<details class="sale"><summary><span>' + esc(new Date(s.created_at).toLocaleString('en-KE', { dateStyle: 'short', timeStyle: 'short' })) +
         '<span class="badge ' + (s.payment_method === 'mpesa' ? 'mpesa' : '') + '">' + (s.payment_method === 'mpesa' ? 'M-Pesa' : 'Cash') + '</span></span>' +
         '<b>KSH ' + money(s.total) + '</b></summary>' +
-        (isAdmin() && s.cashier_name ? '<div class="sub">Served by ' + esc(s.cashier_name) + (s.mpesa_ref ? ' · ' + esc(s.mpesa_ref) : '') + '</div>' : '') +
+        ((s.customer_name ? '<div class="sub">Customer: ' + esc(s.customer_name) + '</div>' : '') + (isAdmin() && s.cashier_name ? '<div class="sub">Served by ' + esc(s.cashier_name) + (s.mpesa_ref ? ' · ' + esc(s.mpesa_ref) : '') + '</div>' : '')) +
         items.map(function (it) {
           return '<div class="row2"><span>' + esc(it.name) + ' × ' + qtyFmt(it.qty) + unitLabel(it.unit) + '</span><span>' + money(round2(it.price * it.qty)) + '</span></div>';
         }).join('') +
@@ -577,6 +641,8 @@
         showReceipt(id); break;
       case 'print':
         window.print(); break;
+      case 'share':
+        shareReceipt(); break;
       case 'closeModal':
         closeModal(); break;
       case 'addProduct':
@@ -595,6 +661,7 @@
     if (t.id === 'search') { state.search = t.value; renderGrid(); }
     else if (t.id === 'invSearch') { state.invSearch = t.value; renderInvRows(); }
     else if (t.id === 'cashIn') updateChange();
+    else if (t.id === 'custName') state.customer = t.value;
     else if (t.id === 'mpesaRef') { t.value = t.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); }
   });
 
