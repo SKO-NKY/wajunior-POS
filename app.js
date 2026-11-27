@@ -27,12 +27,29 @@
   function pad(n) { return n < 10 ? '0' + n : '' + n; }
   function dayKey(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 
+  // ---------- seasonal theme (Christmas look: automatic 25 Nov - 6 Jan, switch with the tree button) ----------
+  function xmasOn() {
+    try { var o = localStorage.getItem('wj_xmas'); if (o === 'on') return true; if (o === 'off') return false; } catch (e) {}
+    var d = new Date(), m = d.getMonth(), day = d.getDate();
+    return (m === 11) || (m === 10 && day >= 25) || (m === 0 && day <= 6);
+  }
+  function applyTheme() {
+    document.body.classList.toggle('xmas', xmasOn());
+    var snow = document.getElementById('snow');
+    if (xmasOn() && !snow) { snow = document.createElement('div'); snow.id = 'snow'; snow.setAttribute('aria-hidden', 'true'); document.body.appendChild(snow); }
+    if (!xmasOn() && snow) snow.parentNode.removeChild(snow);
+  }
+  function toggleTheme() {
+    try { localStorage.setItem('wj_xmas', xmasOn() ? 'off' : 'on'); } catch (e) {}
+    applyTheme();
+  }
+
   var state = {
     sb: null, user: null, profile: null,
     products: [], cart: {},
     view: 'sell', category: 'All', search: '', pay: 'cash',
     invSearch: '', salesRange: 'today',
-    busy: false, loginMsg: '', customer: ''
+    busy: false, loginMsg: '', customer: '', payMode: 'full'
   };
 
   function byId(id) {
@@ -57,6 +74,7 @@
     if (/sales_mpesa_ref_key|duplicate key.*mpesa/i.test(m)) return 'That M-Pesa code has already been recorded on another sale.';
     if (/products_name_key|duplicate key.*name/i.test(m)) return 'A product with that name already exists.';
     if (/Cash received \(KSH/i.test(m)) return m;
+    if (/could not find the function|PGRST202/i.test(m)) return 'The database needs the balances upgrade first (run migration_credit_v3.sql in Supabase).';
     if (/failed to fetch|networkerror|load failed/i.test(m)) return 'No internet connection. Check your data or wifi and try again.';
     return m;
   }
@@ -142,13 +160,13 @@
 
   // ---------- shell ----------
   function renderShell() {
-    var tabs = [['sell', 'Sell'], ['sales', 'Sales']];
+    var tabs = [['sell', 'Sell'], ['sales', 'Sales'], ['owing', 'Owing']];
     if (isAdmin()) tabs.push(['inventory', 'Inventory'], ['dashboard', 'Dashboard']);
     $('#app').innerHTML =
       '<header><div class="topline"><div><h1>' + esc(STORE) + '</h1>' +
       (PHONE ? '<div class="phone">📞 ' + esc(PHONE) + '</div>' : '') + '</div>' +
       '<div class="who">' + esc(state.profile.username || '') + (isAdmin() ? ' · admin' : '') +
-      '<br><button class="linkbtn" data-action="logout">Log out</button></div></div>' +
+      '<br><button class="linkbtn" data-action="theme" title="Christmas look on/off" aria-label="Christmas look on or off">🎄</button> <button class="linkbtn" data-action="logout">Log out</button></div></div>' +
       '<nav>' + tabs.map(function (t) {
         return '<button data-action="nav" data-view="' + t[0] + '">' + t[1] + '</button>';
       }).join('') + '</nav></header><main id="view"></main>';
@@ -161,6 +179,7 @@
     if (v === 'dashboard' && !isAdmin()) v = state.view = 'sell';
     $$('nav button').forEach(function (b) { b.classList.toggle('active', b.dataset.view === v); });
     if (v === 'sales') viewSales();
+    else if (v === 'owing') viewOwing();
     else if (v === 'inventory') viewInventory();
     else if (v === 'dashboard') viewDashboard();
     else viewSell();
@@ -189,12 +208,18 @@
       '<div class="searchrow"><input id="search" type="search" placeholder="Search products…" value="' + esc(state.search) + '"></div>' +
       '<div id="chips" class="chips"></div><div id="grid" class="grid"></div>' +
       '<div class="cart"><h2>Cart</h2><div id="cartRows"></div>' +
+      '<div class="kgline"><span>Total kg</span><span><span id="cartKg">0</span> kg</span></div>' +
       '<div class="total"><span>Total</span><span>KSH <span id="cartTotal">0.00</span></span></div>' +
       '<input id="custName" class="custname" placeholder="Customer name (optional)" maxlength="60" autocomplete="off" value="' + esc(state.customer) + '">' +
+      '<div class="paymode"><label class="radio"><input type="radio" name="paymode" value="full"' + (state.payMode === 'full' ? ' checked' : '') + '> Paid in full</label>' +
+      '<label class="radio"><input type="radio" name="paymode" value="part"' + (state.payMode === 'part' ? ' checked' : '') + '> Part payment (balance owed)</label></div>' +
+      '<div id="partBox"' + (state.payMode === 'part' ? '' : ' hidden') + '>' +
+      '<input id="paidNow" type="number" inputmode="decimal" min="0" step="any" placeholder="Amount paid now (0 if nothing yet)">' +
+      '<div id="balOut" class="change"></div><div class="hint">The customer name above is needed. The balance is kept in the Owing tab until paid.</div></div>' +
       '<div class="paybox">' +
       '<label class="radio"><input type="radio" name="pay" value="cash"' + (state.pay === 'cash' ? ' checked' : '') + '> Cash</label>' +
       '<label class="radio"><input type="radio" name="pay" value="mpesa"' + (state.pay === 'mpesa' ? ' checked' : '') + '> M-Pesa</label></div>' +
-      '<div id="cashBox"' + (state.pay === 'cash' ? '' : ' hidden') + '>' +
+      '<div id="cashBox"' + (state.pay === 'cash' && state.payMode === 'full' ? '' : ' hidden') + '>' +
       '<input id="cashIn" type="number" inputmode="decimal" min="0" step="any" placeholder="Cash received (optional)">' +
       '<div id="changeOut" class="change"></div></div>' +
       '<div id="mpesaBox"' + (state.pay === 'mpesa' ? '' : ' hidden') + '>' +
@@ -274,11 +299,28 @@
       }).join('');
     }
     $('#cartTotal').textContent = money(cartTotal());
+    var kg = 0; ids.forEach(function (id) { if (byId(id).unit !== 'pc') kg += state.cart[id]; });
+    $('#cartKg').textContent = qtyFmt(kg);
     $('#checkoutBtn').disabled = !ids.length || state.busy;
     updateChange();
   }
 
+  function syncPayBoxes() {
+    var part = state.payMode === 'part';
+    if ($('#cashBox')) $('#cashBox').hidden = !(state.pay === 'cash' && !part);
+    if ($('#mpesaBox')) $('#mpesaBox').hidden = state.pay !== 'mpesa';
+    if ($('#partBox')) $('#partBox').hidden = !part;
+    updateChange();
+  }
+
   function updateChange() {
+    var bo = $('#balOut'), pn = $('#paidNow');
+    if (bo && pn) {
+      var t = cartTotal(), p = parseFloat(pn.value); if (!isFinite(p) || p < 0) p = 0;
+      if (t <= 0) { bo.textContent = ''; bo.className = 'change'; }
+      else if (p >= t) { bo.textContent = 'That covers the full total. Use "Paid in full" instead.'; bo.className = 'change bad'; }
+      else { bo.textContent = 'Balance owed: KSH ' + money(t - p); bo.className = 'change warn'; }
+    }
     var out = $('#changeOut'), inp = $('#cashIn'); if (!out || !inp) return;
     var total = cartTotal(), got = parseFloat(inp.value);
     if (!isFinite(got) || got <= 0 || total <= 0) { out.textContent = ''; out.className = 'change'; return; }
@@ -289,27 +331,37 @@
   async function checkout() {
     var ids = Object.keys(state.cart).filter(function (id) { return state.cart[id] > 0 && byId(id); });
     if (!ids.length || state.busy) return;
-    var ref = null;
-    if (state.pay === 'mpesa') {
+    var total = cartTotal();
+    var customer = (($('#custName') || {}).value || '').trim();
+    var part = state.payMode === 'part', paid = null, tendered = null, ref = null;
+    if (part) {
+      var pn = parseFloat(($('#paidNow') || {}).value);
+      paid = isFinite(pn) && pn > 0 ? round2(pn) : 0;
+      if (!customer) { toast('Enter the customer\'s name so the balance can be tracked.', 'err'); return; }
+      if (paid >= total) { toast('That covers the full total. Choose "Paid in full" instead.', 'err'); return; }
+    }
+    if (state.pay === 'mpesa' && (!part || paid > 0)) {
       ref = ($('#mpesaRef').value || '').trim().toUpperCase();
       if (!/^[A-Z0-9]{8,12}$/.test(ref)) { toast('Enter the M-Pesa confirmation code from the SMS (letters and numbers only).', 'err'); return; }
     }
-    var tendered = null;
-    if (state.pay === 'cash') {
+    if (!part && state.pay === 'cash') {
       var got = parseFloat(($('#cashIn') || {}).value);
       if (isFinite(got) && got > 0) {
-        if (got < cartTotal()) { toast('Cash received is less than the total. Check the amount.', 'err'); return; }
+        if (got < total) { toast('Cash received is less than the total. Check the amount, or choose "Part payment".', 'err'); return; }
         tendered = round2(got);
       }
     }
-    var customer = (($('#custName') || {}).value || '').trim();
     var items = ids.map(function (id) { return { id: Number(id), qty: state.cart[id] }; });
     state.busy = true;
     var btn = $('#checkoutBtn'); btn.disabled = true; btn.textContent = 'Processing…';
-    var res = await state.sb.rpc('complete_sale', { p_items: items, p_method: state.pay, p_mpesa_ref: ref, p_customer: customer || null, p_tendered: tendered });
-    if (res.error && /could not find the function|PGRST202/i.test(res.error.message + ' ' + (res.error.code || ''))) {
-      // database not upgraded yet: fall back to the original 3-argument sale
-      res = await state.sb.rpc('complete_sale', { p_items: items, p_method: state.pay, p_mpesa_ref: ref });
+    var base = { p_items: items, p_method: state.pay, p_mpesa_ref: ref };
+    var res = await state.sb.rpc('complete_sale', Object.assign({}, base, { p_customer: customer || null, p_tendered: tendered, p_paid: paid }));
+    if (res.error && /could not find the function|PGRST202/i.test(res.error.message + ' ' + (res.error.code || '')) && !part) {
+      // database not upgraded yet: fall back to the older checkout versions
+      res = await state.sb.rpc('complete_sale', Object.assign({}, base, { p_customer: customer || null, p_tendered: tendered }));
+      if (res.error && /could not find the function|PGRST202/i.test(res.error.message + ' ' + (res.error.code || ''))) {
+        res = await state.sb.rpc('complete_sale', base);
+      }
     }
     state.busy = false;
     if (res.error) {
@@ -318,14 +370,10 @@
       btn = $('#checkoutBtn'); if (btn) { btn.textContent = 'Checkout'; btn.disabled = !Object.keys(state.cart).length; }
       return;
     }
-    state.cart = {}; state.customer = '';
-    var cashIn = $('#cashIn'); if (cashIn) cashIn.value = '';
-    var mref = $('#mpesaRef'); if (mref) mref.value = '';
-    var cn = $('#custName'); if (cn) cn.value = '';
+    state.cart = {}; state.customer = ''; state.payMode = 'full';
     await loadProducts();
-    if (state.view === 'sell' && $('#grid')) { renderChips(); renderGrid(); renderCart(); }
-    btn = $('#checkoutBtn'); if (btn) btn.textContent = 'Checkout';
-    toast('Sale recorded ✓', 'ok');
+    if (state.view === 'sell' && $('#grid')) viewSell();
+    toast(part ? 'Sale recorded. Balance saved in Owing.' : 'Sale recorded ✓', 'ok');
     showReceipt(res.data);
   }
 
@@ -339,7 +387,12 @@
     document.body.classList.remove('modal-open');
   }
 
+  var XMAS_LINE = 'Merry Christmas & Happy New Year!';
   var NOTES = cfg.RECEIPT_NOTES || ['Thank you for shopping with us', 'Goods once sold are not returnable'];
+
+  function sumKg(rows) {
+    var t = 0; rows.forEach(function (r) { if (r.unit !== 'pc') t += Number(r.qty); }); return round2(t);
+  }
 
   function receiptModel(s) {
     var items = (s.sale_items || []).slice().sort(function (a, b) { return a.id - b.id; });
@@ -347,7 +400,9 @@
     var tend = s.amount_tendered == null ? null : Number(s.amount_tendered);
     var change = tend != null && tend > total ? round2(tend - total) : 0;
     var method = s.payment_method === 'mpesa' ? 'M-Pesa' : 'Cash';
-    return { s: s, items: items, total: total, tend: tend, change: change, method: method };
+    var paidAmt = s.amount_paid == null ? total : Number(s.amount_paid);
+    var owed = round2(Math.max(0, total - paidAmt));
+    return { s: s, items: items, kg: sumKg(items), total: total, paid: paidAmt, owed: owed, tend: tend, change: change, method: method };
   }
 
   function receiptText(m) {
@@ -361,11 +416,15 @@
       L.push(it.name + '\n  ' + qtyFmt(it.qty) + unitLabel(it.unit) + ' x ' + money(it.price) + ' = ' + money(round2(it.price * it.qty)));
     });
     L.push('------------------------');
+    if (m.kg > 0) L.push('Total kg: ' + qtyFmt(m.kg) + ' kg');
     L.push('TOTAL: KSH ' + money(m.total));
     L.push('Paid by ' + m.method + (s.mpesa_ref ? ' (' + s.mpesa_ref + ')' : ''));
-    if (m.tend != null) { L.push('Cash received: KSH ' + money(m.tend)); L.push('Change: KSH ' + money(m.change)); }
-    L.push('Balance: KSH 0.00');
-    L.push(''); NOTES.forEach(function (n) { L.push(n); });
+    if (m.owed > 0) { L.push('Paid so far: KSH ' + money(m.paid)); L.push('BALANCE DUE: KSH ' + money(m.owed)); }
+    else {
+      if (m.tend != null) { L.push('Cash received: KSH ' + money(m.tend)); L.push('Change: KSH ' + money(m.change)); }
+      L.push('Balance: KSH 0.00');
+    }
+    L.push(''); if (xmasOn()) L.push(XMAS_LINE); NOTES.forEach(function (n) { L.push(n); });
     return L.join('\n');
   }
 
@@ -384,17 +443,17 @@
         meta('Date', d.toLocaleDateString('en-KE') + ' ' + d.toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' })) +
         meta('Served by', s.cashier_name || '-') + '</div>' +
       '<div class="rbill"><div><span>Bill to</span><b>' + esc(s.customer_name || 'Walk-in customer') + '</b></div>' +
-        '<div><span>Status</span><b class="paid">PAID</b></div></div>' +
+        '<div><span>Status</span><b class="paid' + (m.owed > 0 ? ' due' : '') + '">' + (m.owed > 0 ? 'BALANCE DUE' : 'PAID') + '</b></div></div>' +
       '<table class="rgrid"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>' +
       m.items.map(function (it) {
         return '<tr><td>' + esc(it.name) + '</td><td class="r">' + qtyFmt(it.qty) + ' ' + unitLabel(it.unit) + '</td><td class="r">' + money(it.price) +
           '</td><td class="r">' + money(round2(it.price * it.qty)) + '</td></tr>';
       }).join('') + '</tbody></table>' +
-      '<table class="rsum">' + srow('Sub total', money(m.total)) + srow('Total', 'KSH ' + money(m.total), 'grand') +
+      '<table class="rsum">' + (m.kg > 0 ? srow('Total kg', qtyFmt(m.kg) + ' kg', 'kgrow') : '') + srow('Sub total', money(m.total)) + srow('Total', 'KSH ' + money(m.total), 'grand') +
         srow('Paid by', esc(m.method) + (s.mpesa_ref ? ' (' + esc(s.mpesa_ref) + ')' : '')) +
-        (m.tend != null ? srow('Cash received', money(m.tend)) + srow('Change', money(m.change)) : '') +
-        srow('Balance', 'KSH 0.00') + '</table>' +
-      '<div class="rfoot">' + NOTES.map(function (n) { return '<p>' + esc(n) + '</p>'; }).join('') + '</div></div>' +
+        (m.owed > 0 ? srow('Paid so far', 'KSH ' + money(m.paid)) + srow('BALANCE DUE', 'KSH ' + money(m.owed), 'duerow')
+          : (m.tend != null ? srow('Cash received', money(m.tend)) + srow('Change', money(m.change)) : '') + srow('Balance', 'KSH 0.00')) + '</table>' +
+      '<div class="rfoot">' + (xmasOn() ? '<p class="xline">' + esc(XMAS_LINE) + '</p>' : '') + NOTES.map(function (n) { return '<p>' + esc(n) + '</p>'; }).join('') + '</div></div>' +
       '<div class="modalbtns noprint"><button class="btn" data-action="print">Print</button>' +
       '<button class="btn" data-action="share">Share</button>' +
       '<button class="btn ghost" data-action="closeModal">Close</button></div>');
@@ -435,20 +494,23 @@
     var list = $('#salesList'); if (!list) return;
     if (res.error) { list.innerHTML = '<div class="empty">' + esc(friendly(res.error)) + '</div>'; return; }
     var sales = res.data || [];
-    var total = 0, cash = 0, mpesa = 0;
+    var total = 0, cash = 0, mpesa = 0, owed = 0;
     sales.forEach(function (s) {
-      var t = Number(s.total); total += t;
-      if (s.payment_method === 'mpesa') mpesa += t; else cash += t;
+      var t = Number(s.total), pd = s.amount_paid == null ? t : Number(s.amount_paid); total += t; owed += t - pd;
+      if (s.payment_method === 'mpesa') mpesa += pd; else cash += pd;
     });
     $('#salesSummary').innerHTML =
       stat('Sales', String(sales.length)) + stat('Total', 'KSH ' + money(total)) +
-      stat('Cash', 'KSH ' + money(cash)) + stat('M-Pesa', 'KSH ' + money(mpesa));
+      stat('Cash', 'KSH ' + money(cash)) + stat('M-Pesa', 'KSH ' + money(mpesa)) +
+      (owed > 0.004 ? stat('Still owed', 'KSH ' + money(owed)) : '');
     if (!sales.length) { list.innerHTML = '<div class="empty">No sales in this period.</div>'; return; }
     list.innerHTML = sales.map(function (s) {
       var items = (s.sale_items || []).slice().sort(function (a, b) { return a.id - b.id; });
       return '<details class="sale"><summary><span>' + esc(new Date(s.created_at).toLocaleString('en-KE', { dateStyle: 'short', timeStyle: 'short' })) +
-        '<span class="badge ' + (s.payment_method === 'mpesa' ? 'mpesa' : '') + '">' + (s.payment_method === 'mpesa' ? 'M-Pesa' : 'Cash') + '</span></span>' +
+        '<span class="badge ' + (s.payment_method === 'mpesa' ? 'mpesa' : '') + '">' + (s.payment_method === 'mpesa' ? 'M-Pesa' : 'Cash') + '</span>' +
+        (owedOf(s) > 0 ? '<span class="badge due">Owing</span>' : '') + '</span>' +
         '<b>KSH ' + money(s.total) + '</b></summary>' +
+        (owedOf(s) > 0 ? '<div class="sub due">Owing KSH ' + money(owedOf(s)) + ' (paid ' + money(s.amount_paid) + ')</div>' : '') +
         ((s.customer_name ? '<div class="sub">Customer: ' + esc(s.customer_name) + '</div>' : '') + (isAdmin() && s.cashier_name ? '<div class="sub">Served by ' + esc(s.cashier_name) + (s.mpesa_ref ? ' · ' + esc(s.mpesa_ref) : '') + '</div>' : '')) +
         items.map(function (it) {
           return '<div class="row2"><span>' + esc(it.name) + ' × ' + qtyFmt(it.qty) + unitLabel(it.unit) + '</span><span>' + money(round2(it.price * it.qty)) + '</span></div>';
@@ -457,7 +519,65 @@
     }).join('');
   }
 
+  function owedOf(s) { return s.amount_paid == null ? 0 : round2(Math.max(0, Number(s.total) - Number(s.amount_paid))); }
+
   function stat(k, v) { return '<div class="stat"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div></div>'; }
+
+  // ---------- OWING (balances) ----------
+  async function viewOwing() {
+    $('#view').innerHTML = '<div class="empty">Loading…</div>';
+    var res = await state.sb.from('sales').select('*').eq('status', 'owing').order('created_at', { ascending: true }).limit(500);
+    var view = $('#view'); if (!view || state.view !== 'owing') return;
+    if (res.error) { view.innerHTML = '<div class="empty">' + esc(friendly(res.error)) + '</div>'; return; }
+    var rows = (res.data || []).filter(function (s) { return owedOf(s) > 0; });
+    state.owing = rows;
+    if (!rows.length) { view.innerHTML = '<div class="empty">Nobody owes anything right now. 🎉</div>'; return; }
+    var groups = {}, order = [], grand = 0;
+    rows.forEach(function (s) {
+      var key = (s.customer_name || 'No name').trim().toLowerCase();
+      if (!groups[key]) { groups[key] = { name: s.customer_name || 'No name', sales: [], owed: 0 }; order.push(key); }
+      groups[key].sales.push(s); groups[key].owed += owedOf(s); grand += owedOf(s);
+    });
+    order.sort(function (a, b) { return groups[b].owed - groups[a].owed; });
+    view.innerHTML = '<div class="summary">' + stat('Total owed', 'KSH ' + money(grand)) + stat('Customers', String(order.length)) + '</div>' +
+      order.map(function (k) {
+        var g = groups[k];
+        return '<div class="card owegroup"><div class="row2"><b>' + esc(g.name) + '</b><b class="due">KSH ' + money(g.owed) + '</b></div>' +
+          g.sales.map(function (s) {
+            return '<div class="oweline"><div class="sub">#' + esc(s.id) + ' · ' + esc(new Date(s.created_at).toLocaleDateString('en-KE', { day: 'numeric', month: 'short' })) +
+              ' · total ' + money(s.total) + ' · paid ' + money(s.amount_paid) + '</div>' +
+              '<div class="oweact"><b>KSH ' + money(owedOf(s)) + '</b>' +
+              '<button class="btn small" data-action="payBalance" data-id="' + esc(s.id) + '">Record payment</button>' +
+              '<button class="linkbtn" data-action="receipt" data-id="' + esc(s.id) + '">Receipt</button></div></div>';
+          }).join('') + '</div>';
+      }).join('');
+  }
+
+  function payModal(s) {
+    var bal = owedOf(s);
+    openModal('<form id="payForm" data-id="' + esc(s.id) + '" data-bal="' + bal + '"><h2>Record payment — ' + esc(s.customer_name || 'Receipt #' + s.id) + '</h2>' +
+      '<div class="hint" style="margin:-4px 0 12px">Receipt #' + esc(s.id) + ' · balance KSH ' + money(bal) + '</div>' +
+      '<label>Amount received (KSH)<input name="amount" type="number" step="any" min="0" inputmode="decimal" required value="' + bal + '"></label>' +
+      '<label>Paid by<select name="method"><option value="cash">Cash</option><option value="mpesa">M-Pesa</option></select></label>' +
+      '<label id="payRefRow" hidden>M-Pesa code<input name="ref" maxlength="12" autocapitalize="characters" autocomplete="off" placeholder="e.g. SJK4ABC123"></label>' +
+      '<div class="modalbtns"><button class="btn" type="submit">Save payment</button>' +
+      '<button type="button" class="btn ghost" data-action="closeModal">Cancel</button></div></form>');
+  }
+
+  async function savePayment(form) {
+    var fd = new FormData(form), amount = parseFloat(fd.get('amount')), method = fd.get('method');
+    var ref = String(fd.get('ref') || '').trim().toUpperCase(), bal = parseFloat(form.dataset.bal);
+    if (!isFinite(amount) || amount <= 0) { toast('Enter the amount received.', 'err'); return; }
+    if (amount > bal + 0.001) { toast('That is more than the balance (KSH ' + money(bal) + ').', 'err'); return; }
+    if (method === 'mpesa' && !/^[A-Z0-9]{8,12}$/.test(ref)) { toast('Enter the M-Pesa confirmation code from the SMS.', 'err'); return; }
+    var btn = $('button[type="submit"]', form); btn.disabled = true;
+    var res = await state.sb.rpc('record_payment', { p_sale_id: Number(form.dataset.id), p_amount: round2(amount), p_method: method, p_mpesa_ref: method === 'mpesa' ? ref : null });
+    if (res.error) { toast(friendly(res.error), 'err'); btn.disabled = false; return; }
+    closeModal();
+    var left = Number(res.data);
+    toast(left > 0 ? 'Payment saved. Balance left: KSH ' + money(left) : 'Fully paid ✓', 'ok');
+    if (state.view === 'owing') viewOwing();
+  }
 
   // ---------- INVENTORY (admin) ----------
   function viewInventory() {
@@ -557,10 +677,13 @@
     $('#view').innerHTML = '<div class="empty">Loading…</div>';
     var start = rangeStart('7d');
     var results = await Promise.all([
-      state.sb.from('sales').select('id,total,payment_method,created_at,sale_items(name,qty,price,unit)')
+      state.sb.from('sales').select('*, sale_items(name,qty,price,unit)')
         .gte('created_at', start.toISOString()).order('created_at', { ascending: false }).limit(1000),
-      loadProducts()
+      loadProducts(),
+      state.sb.from('sales').select('total, amount_paid').eq('status', 'owing')
     ]);
+    var oweRes = results[2], oweTotal = 0, oweN = 0;
+    if (oweRes && !oweRes.error) (oweRes.data || []).forEach(function (o) { var b = Number(o.total) - Number(o.amount_paid || 0); if (b > 0) { oweTotal += b; oweN++; } });
     var res = results[0];
     var view = $('#view'); if (!view || state.view !== 'dashboard') return;
     if (res.error) { view.innerHTML = '<div class="empty">' + esc(friendly(res.error)) + '</div>'; return; }
@@ -579,7 +702,8 @@
       if (k in byDay) byDay[k] += t;
       if (k === todayKey) {
         today.n++; today.total += t;
-        if (s.payment_method === 'mpesa') today.mpesa += t; else today.cash += t;
+        var pd = s.amount_paid == null ? t : Number(s.amount_paid);
+        if (s.payment_method === 'mpesa') today.mpesa += pd; else today.cash += pd;
       }
       (s.sale_items || []).forEach(function (it) {
         var o = top[it.name] || (top[it.name] = { rev: 0, qty: 0, unit: it.unit });
@@ -596,6 +720,7 @@
       '<h3 style="margin-top:0">Today</h3><div class="summary">' +
       stat('Sales', String(today.n)) + stat('Total', 'KSH ' + money(today.total)) +
       stat('Cash', 'KSH ' + money(today.cash)) + stat('M-Pesa', 'KSH ' + money(today.mpesa)) + '</div>' +
+      (oweN ? '<div class="card owebanner"><div class="row2"><span>Customers owe you (' + oweN + ' sale' + (oweN > 1 ? 's' : '') + ')</span><b class="due">KSH ' + money(oweTotal) + '</b></div></div>' : '') +
       '<h3>Last 7 days — KSH ' + money(weekTotal) + '</h3>' +
       '<div class="bars">' + days.map(function (x) {
         var v = byDay[dayKey(x)];
@@ -639,6 +764,11 @@
         checkout(); break;
       case 'receipt':
         showReceipt(id); break;
+      case 'payBalance':
+        var sale = (state.owing || []).filter(function (x) { return String(x.id) === String(id); })[0];
+        if (sale) payModal(sale); break;
+      case 'theme':
+        toggleTheme(); break;
       case 'print':
         window.print(); break;
       case 'share':
@@ -660,7 +790,7 @@
     var t = e.target;
     if (t.id === 'search') { state.search = t.value; renderGrid(); }
     else if (t.id === 'invSearch') { state.invSearch = t.value; renderInvRows(); }
-    else if (t.id === 'cashIn') updateChange();
+    else if (t.id === 'cashIn' || t.id === 'paidNow') updateChange();
     else if (t.id === 'custName') state.customer = t.value;
     else if (t.id === 'mpesaRef') { t.value = t.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); }
   });
@@ -668,9 +798,11 @@
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (t.name === 'pay') {
-      state.pay = t.value;
-      $('#cashBox').hidden = state.pay !== 'cash';
-      $('#mpesaBox').hidden = state.pay !== 'mpesa';
+      state.pay = t.value; syncPayBoxes();
+    } else if (t.name === 'paymode') {
+      state.payMode = t.value; syncPayBoxes();
+    } else if (t.name === 'method' && t.form && t.form.id === 'payForm') {
+      $('#payRefRow').hidden = t.value !== 'mpesa';
     } else if (t.dataset && t.dataset.action === 'setqty') {
       setQty(t.dataset.id, parseFloat(t.value)); renderCart();
     } else if (t.id === 'salesRange') {
@@ -686,7 +818,9 @@
     if (f.id === 'loginForm') doLogin();
     else if (f.id === 'productForm') saveProduct(f);
     else if (f.id === 'restockForm') saveRestock(f);
+    else if (f.id === 'payForm') savePayment(f);
   });
 
+  applyTheme();
   boot();
 })();

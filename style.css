@@ -27,7 +27,7 @@ h1{margin:0;font-size:19px}
 .phone{color:var(--muted);font-size:12px;margin-top:2px}
 .who{text-align:right;font-size:12px;color:var(--muted);line-height:1.5}
 nav{display:flex;gap:6px}
-nav button{flex:1;padding:9px 4px;border:1px solid var(--border);background:transparent;border-radius:8px;font-size:13px;cursor:pointer}
+nav button{flex:1;min-width:0;padding:9px 2px;border:1px solid var(--border);background:transparent;border-radius:8px;font-size:12.5px;cursor:pointer}
 nav button.active{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
 main{padding:14px 16px 60px;max-width:900px;margin:0 auto}
 
@@ -144,10 +144,52 @@ h3{font-size:14px;margin:18px 0 8px}
 .receipt .rgrid th{background:#eee;font-size:12px}
 .receipt .r{text-align:right !important}
 .receipt .rsum{margin-top:8px}
+.receipt .rsum .kgrow td{font-weight:600}
+.kgline{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;margin-top:8px}
 .receipt .rsum td{padding:3px 2px}
 .receipt .rsum .grand td{font-weight:700;font-size:15px;border-top:2px solid #000;border-bottom:2px solid #000}
 .receipt .rfoot{text-align:center;margin-top:12px;border-top:1px dashed #000;padding-top:8px;font-size:12px}
 .receipt .rfoot p{margin:2px 0}
+
+/* ---------- part payments / balances ---------- */
+.paymode{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:12px}
+#partBox{margin-top:8px}
+#partBox input{display:block;width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)}
+.change.warn{color:var(--warn)}
+.due{color:var(--danger) !important;font-weight:700}
+.badge.due{background:#dc262622;border-color:#dc262666}
+.btn.small{padding:6px 10px;font-size:13px}
+.owegroup{margin-bottom:10px;padding:6px 12px 8px}
+.oweline{padding:8px 0;border-bottom:1px solid var(--border)}
+.oweline:last-child{border-bottom:none}
+.oweline .sub{color:var(--muted);font-size:12px}
+.oweact{display:flex;align-items:center;gap:10px;margin-top:6px;flex-wrap:wrap}
+.oweact b{margin-right:auto;font-size:15px}
+.owebanner{margin:12px 0;padding:2px 12px;border-color:#dc262666}
+.receipt .paid.due{border-color:#000;background:#000;color:#fff;letter-spacing:.5px}
+.receipt .rsum .duerow td{font-weight:700;font-size:15px;border-top:2px solid #000;border-bottom:2px solid #000;color:#000 !important}
+
+/* ---------- Christmas look (automatic 25 Nov - 6 Jan; tree button switches it) ---------- */
+body.xmas{--accent:#b91c1c;--accent-text:#fff;--good:#15803d;--bar:#dc8a8a}
+body.xmas header{background:linear-gradient(100deg,#8f1b1b 0%,#b91c1c 55%,#166534 100%);border-bottom:3px solid #d4a017;color:#fff}
+body.xmas header h1::after{content:" 🎄";}
+body.xmas header .phone,body.xmas header .who,body.xmas header .linkbtn{color:#ffe9b8}
+body.xmas nav button{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.35);color:#fff}
+body.xmas nav button.active{background:#fff;color:#8f1b1b;border-color:#fff}
+body.xmas .checkout{background:#15803d}
+body.xmas .total{border-top-color:#d4a017}
+body.xmas .pcard{border-color:#e8c9c9}
+body.xmas::before{content:"";position:fixed;left:0;right:0;bottom:0;height:5px;z-index:9;pointer-events:none;
+  background:repeating-linear-gradient(90deg,#b91c1c 0 18px,#fff 18px 24px,#166534 24px 42px,#fff 42px 48px)}
+#snow{position:fixed;inset:0;pointer-events:none;z-index:5;opacity:.55;
+  background-image:radial-gradient(circle,#fff 0 2px,transparent 3px),radial-gradient(circle,#fff 0 1.5px,transparent 2.5px),radial-gradient(circle,#fff 0 1px,transparent 2px);
+  background-size:140px 140px,95px 95px,60px 60px;background-position:0 0,40px 30px,20px 10px;
+  filter:drop-shadow(0 0 1px rgba(120,140,170,.7));animation:snowfall 14s linear infinite}
+@keyframes snowfall{to{background-position:20px 140px,30px 125px,0 70px}}
+@media (prefers-reduced-motion:reduce){#snow{animation:none}}
+body.xmas .receipt{background-image:radial-gradient(circle,#d9e6f5 0 1.5px,transparent 2.5px);background-size:34px 34px;border-top:6px double #b91c1c}
+.receipt .xline{font-weight:700;margin:0 0 4px !important}
+body.xmas .receipt .rhead h2::before,body.xmas .receipt .rhead h2::after{content:"❄";font-size:14px;margin:0 8px;color:#b91c1c}
 
 /* ---------- toast ---------- */
 .toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translate(-50%,20px);background:#1f2937;color:#fff;
@@ -162,5 +204,8 @@ h3{font-size:14px;margin:18px 0 8px}
   .modal{box-shadow:none;border:none;max-width:none;max-height:none;padding:0;background:#fff;color:#000;overflow:visible}
   .receipt{border:none;width:72mm;max-width:100%;margin:0 auto;padding:2mm;font-size:11px}
   @page{margin:4mm}
+  #snow,body.xmas::before{display:none !important}
+  body.xmas .receipt{background:#fff !important;border-top:none}
+  body.xmas .receipt .rhead h2::before,body.xmas .receipt .rhead h2::after{content:none}
   .noprint{display:none !important}
 }
