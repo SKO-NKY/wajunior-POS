@@ -405,26 +405,39 @@
     return { s: s, items: items, kg: sumKg(items), total: total, paid: paidAmt, owed: owed, tend: tend, change: change, method: method };
   }
 
+  // The text version is for forwarding on WhatsApp/SMS. *stars* make bold and _underscores_ italics in WhatsApp.
   function receiptText(m) {
-    var s = m.s, L = [];
-    L.push(STORE); if (PHONE) L.push('Tel: ' + PHONE);
-    L.push('Receipt #' + s.id + '  ' + new Date(s.created_at).toLocaleString('en-KE'));
-    if (s.cashier_name) L.push('Served by: ' + s.cashier_name);
-    if (s.customer_name) L.push('Customer: ' + s.customer_name);
-    L.push('------------------------');
-    m.items.forEach(function (it) {
-      L.push(it.name + '\n  ' + qtyFmt(it.qty) + unitLabel(it.unit) + ' x ' + money(it.price) + ' = ' + money(round2(it.price * it.qty)));
+    var s = m.s, L = [], LINE = '━━━━━━━━━━━━━━━━━━';
+    var d = new Date(s.created_at);
+    var when = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) + ', ' +
+      d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    L.push('🧾 *' + STORE.toUpperCase() + '*');
+    if (PHONE) L.push('📞 ' + PHONE);
+    L.push(LINE);
+    L.push('*Receipt #' + s.id + '*');
+    L.push('📅 ' + when);
+    if (s.customer_name) L.push('👤 Customer: ' + s.customer_name);
+    if (s.cashier_name) L.push('🧑‍💼 Served by: ' + s.cashier_name);
+    L.push(LINE);
+    L.push('*ITEMS*');
+    m.items.forEach(function (it, i) {
+      L.push((i + 1) + '. *' + it.name + '*');
+      L.push('     ' + qtyFmt(it.qty) + ' ' + unitLabel(it.unit) + ' × ' + money(it.price) + ' = *' + money(round2(it.price * it.qty)) + '*');
     });
-    L.push('------------------------');
-    if (m.kg > 0) L.push('Total kg: ' + qtyFmt(m.kg) + ' kg');
-    L.push('TOTAL: KSH ' + money(m.total));
-    L.push('Paid by ' + m.method + (s.mpesa_ref ? ' (' + s.mpesa_ref + ')' : ''));
-    if (m.owed > 0) { L.push('Paid so far: KSH ' + money(m.paid)); L.push('BALANCE DUE: KSH ' + money(m.owed)); }
-    else {
+    L.push(LINE);
+    if (m.kg > 0) L.push('Total weight: ' + qtyFmt(m.kg) + ' kg');
+    L.push('*TOTAL: KSH ' + money(m.total) + '*');
+    L.push('Paid by: ' + m.method + (s.mpesa_ref ? ' (' + s.mpesa_ref + ')' : ''));
+    if (m.owed > 0) {
+      L.push('Paid so far: KSH ' + money(m.paid));
+      L.push('⚠️ *BALANCE DUE: KSH ' + money(m.owed) + '*');
+    } else {
       if (m.tend != null) { L.push('Cash received: KSH ' + money(m.tend)); L.push('Change: KSH ' + money(m.change)); }
-      L.push('Balance: KSH 0.00');
+      L.push('✅ *PAID IN FULL*');
     }
-    L.push(''); if (xmasOn()) L.push(XMAS_LINE); NOTES.forEach(function (n) { L.push(n); });
+    L.push(LINE);
+    if (xmasOn()) L.push('🎄 ' + XMAS_LINE);
+    NOTES.forEach(function (n, i) { L.push(i === NOTES.length - 1 ? '_' + n + '_' : n + (i === 0 ? ' 🙏' : '')); });
     return L.join('\n');
   }
 
@@ -432,7 +445,7 @@
     var res = await state.sb.from('sales').select('*, sale_items(*)').eq('id', id).maybeSingle();
     if (res.error || !res.data) { toast(res.error ? friendly(res.error) : 'Receipt not found', 'err'); return; }
     var m = receiptModel(res.data), s = m.s;
-    state.lastReceipt = receiptText(m);
+    state.lastReceipt = receiptText(m); state.lastModel = m;
     var d = new Date(s.created_at);
     function meta(k, v) { return '<div><span>' + k + '</span><b>' + esc(v) + '</b></div>'; }
     function srow(k, v, cls) { return '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + k + '</td><td class="r">' + v + '</td></tr>'; }
@@ -456,15 +469,118 @@
       '<div class="rfoot">' + (xmasOn() ? '<p class="xline">' + esc(XMAS_LINE) + '</p>' : '') + NOTES.map(function (n) { return '<p>' + esc(n) + '</p>'; }).join('') + '</div></div>' +
       '<div class="modalbtns noprint"><button class="btn" data-action="print">Print</button>' +
       '<button class="btn" data-action="share">Share</button>' +
-      '<button class="btn ghost" data-action="closeModal">Close</button></div>');
+      '<button class="btn ghost" data-action="closeModal">Close</button></div>' +
+      '<div class="noprint sharetxt"><button class="linkbtn" data-action="shareText">Send as text instead</button></div>');
+  }
+
+  function shareText() {
+    var text = state.lastReceipt || '';
+    (async function () {
+      try { if (navigator.share) { await navigator.share({ title: STORE + ' receipt', text: text }); return; } }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+      window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
+    })();
+  }
+
+  // Draws the receipt as a picture: same layout as the printed one (header, bill-to box, item grid, totals, footer).
+  function receiptCanvas(m) {
+    var s = m.s, SC = 2, W = 520, P = 22, BIG = 2600;
+    var F = '-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif';
+    var c = document.createElement('canvas'); c.width = W * SC; c.height = BIG * SC;
+    var x = c.getContext('2d'); x.scale(SC, SC);
+    function font(sz, b) { x.font = (b ? '700 ' : '400 ') + sz + 'px ' + F; }
+    function text(t, px, py, sz, b, al, col) { font(sz, b); x.textAlign = al || 'left'; x.fillStyle = col || '#000'; x.textBaseline = 'alphabetic'; x.fillText(t, px, py); }
+    function hline(py, w, dash) { x.strokeStyle = '#000'; x.lineWidth = w || 1; x.setLineDash(dash || []); x.beginPath(); x.moveTo(P, py); x.lineTo(W - P, py); x.stroke(); x.setLineDash([]); }
+    function wrap(t, maxW, sz, b) {
+      font(sz, b); var words = String(t).split(' '), lines = [], cur = '';
+      words.forEach(function (w) { var test = cur ? cur + ' ' + w : w; if (x.measureText(test).width > maxW && cur) { lines.push(cur); cur = w; } else cur = test; });
+      if (cur) lines.push(cur); return lines;
+    }
+    x.fillStyle = '#fff'; x.fillRect(0, 0, W, BIG);
+    var y = P;
+    if (xmasOn()) {
+      for (var sx = 0; sx < W; sx += 48) { x.fillStyle = '#b91c1c'; x.fillRect(sx, 0, 18, 8); x.fillStyle = '#166534'; x.fillRect(sx + 24, 0, 18, 8); }
+      y += 8;
+    }
+    // header
+    text(STORE, W / 2, y + 24, 27, true, 'center'); y += 34;
+    if (PHONE) { text('Tel: ' + PHONE, W / 2, y + 14, 15, false, 'center'); y += 24; }
+    y += 4; hline(y, 2.5); y += 20;
+    // meta
+    var d = new Date(s.created_at);
+    var meta = [['Receipt #', String(s.id)],
+      ['Date', d.toLocaleDateString('en-KE') + ' ' + d.toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' })],
+      ['Served by', s.cashier_name || '-']];
+    meta.forEach(function (r) { text(r[0], P, y, 15, false, 'left', '#444'); text(r[1], W - P, y, 15, true, 'right'); y += 24; });
+    y += 4;
+    // bill to / status box
+    x.strokeStyle = '#000'; x.lineWidth = 1.2; x.strokeRect(P, y, W - 2 * P, 62);
+    text('Bill to', P + 10, y + 23, 15, false, 'left', '#444'); text(s.customer_name || 'Walk-in customer', W - P - 10, y + 23, 15, true, 'right');
+    text('Status', P + 10, y + 49, 15, false, 'left', '#444');
+    var due = m.owed > 0, label = due ? 'BALANCE DUE' : 'PAID';
+    font(14, true); var lw = x.measureText(label).width + 18;
+    if (due) { x.fillStyle = '#000'; x.fillRect(W - P - 10 - lw, y + 33, lw, 22); text(label, W - P - 10 - lw / 2, y + 49, 14, true, 'center', '#fff'); }
+    else { x.strokeStyle = '#000'; x.strokeRect(W - P - 10 - lw, y + 33, lw, 22); text(label, W - P - 10 - lw / 2, y + 49, 14, true, 'center'); }
+    y += 62 + 16;
+    // item grid
+    var IW = W - 2 * P, cw = [IW - 270, 80, 90, 100], cx = [P];
+    cw.forEach(function (w, i) { cx.push(cx[i] + w); });
+    function gridRow(cells, bold, fill) {
+      var lines = wrap(cells[0], cw[0] - 12, 15, bold), h = lines.length * 19 + 11;
+      if (fill) { x.fillStyle = fill; x.fillRect(P, y, IW, h); }
+      x.strokeStyle = '#000'; x.lineWidth = 1;
+      for (var i = 0; i < 4; i++) x.strokeRect(cx[i], y, cw[i], h);
+      lines.forEach(function (ln, k) { text(ln, cx[0] + 6, y + 20 + k * 19, 15, bold, 'left'); });
+      for (var j = 1; j < 4; j++) text(cells[j], cx[j] + cw[j] - 6, y + 20, 15, bold, 'right');
+      y += h;
+    }
+    gridRow(['Item', 'Qty', 'Price', 'Amount'], true, '#eeeeee');
+    m.items.forEach(function (it) { gridRow([it.name, qtyFmt(it.qty) + ' ' + unitLabel(it.unit), money(it.price), money(round2(it.price * it.qty))], false); });
+    y += 10;
+    // totals
+    function srow(k, v, bold) { text(k, P, y + 16, 15, !!bold, 'left'); text(v, W - P, y + 16, 15, !!bold, 'right'); y += 24; }
+    if (m.kg > 0) srow('Total kg', qtyFmt(m.kg) + ' kg', true);
+    srow('Sub total', money(m.total));
+    y += 2; hline(y, 2); text('Total', P, y + 25, 19, true, 'left'); text('KSH ' + money(m.total), W - P, y + 25, 19, true, 'right'); y += 36; hline(y, 2); y += 8;
+    srow('Paid by', m.method + (s.mpesa_ref ? ' (' + s.mpesa_ref + ')' : ''));
+    if (due) {
+      srow('Paid so far', 'KSH ' + money(m.paid));
+      y += 2; hline(y, 2); text('BALANCE DUE', P, y + 25, 18, true, 'left'); text('KSH ' + money(m.owed), W - P, y + 25, 18, true, 'right'); y += 36; hline(y, 2); y += 6;
+    } else {
+      if (m.tend != null) { srow('Cash received', money(m.tend)); srow('Change', money(m.change)); }
+      srow('Balance', 'KSH 0.00');
+    }
+    // footer
+    y += 8; hline(y, 1, [5, 4]); y += 24;
+    if (xmasOn()) { text(XMAS_LINE, W / 2, y, 15, true, 'center'); y += 22; }
+    NOTES.forEach(function (n) { text(n, W / 2, y, 14, false, 'center'); y += 21; });
+    y += P - 6;
+    var f = document.createElement('canvas'); f.width = W * SC; f.height = Math.ceil(y * SC);
+    var fx = f.getContext('2d'); fx.drawImage(c, 0, 0);
+    fx.scale(SC, SC); fx.strokeStyle = '#000'; fx.lineWidth = 1.5; fx.strokeRect(0.75, 0.75, W - 1.5, y - 1.5);
+    return f;
   }
 
   async function shareReceipt() {
-    var text = state.lastReceipt || '';
+    var m = state.lastModel; if (!m) return;
     try {
-      if (navigator.share) { await navigator.share({ title: STORE + ' receipt', text: text }); return; }
-    } catch (e) { if (e && e.name === 'AbortError') return; }
-    window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
+      var blob = await new Promise(function (res) { receiptCanvas(m).toBlob(res, 'image/png'); });
+      if (!blob) throw new Error('no image');
+      var file = new File([blob], 'receipt-' + m.s.id + '.png', { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: STORE + ' receipt #' + m.s.id });
+        return;
+      }
+      // this phone/browser cannot share a picture directly: save it so it can be attached in WhatsApp
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+      toast('Receipt picture saved. Attach it in WhatsApp.', 'ok');
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      toast('Could not make the picture, sending as text instead.', 'err');
+      shareText();
+    }
   }
 
   // ---------- SALES ----------
@@ -773,6 +889,8 @@
         window.print(); break;
       case 'share':
         shareReceipt(); break;
+      case 'shareText':
+        shareText(); break;
       case 'closeModal':
         closeModal(); break;
       case 'addProduct':

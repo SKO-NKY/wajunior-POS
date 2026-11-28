@@ -151,6 +151,8 @@ h3{font-size:14px;margin:18px 0 8px}
 .receipt .rfoot{text-align:center;margin-top:12px;border-top:1px dashed #000;padding-top:8px;font-size:12px}
 .receipt .rfoot p{margin:2px 0}
 
+.sharetxt{text-align:center;margin-top:6px}
+
 /* ---------- part payments / balances ---------- */
 .paymode{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:12px}
 #partBox{margin-top:8px}
